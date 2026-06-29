@@ -346,12 +346,14 @@ function buildParams(
 		supportsMidConvoSystemMessages: compat.supportsMidConvoSystemMessages,
 		supportsAdditionalTools: compat.supportsAdditionalTools,
 		supportsToolSearch: compat.supportsToolSearch,
+		nativeWebSearch: options?.nativeTools?.webSearch,
 		toolOptions: {
 			supportsStrictMode: compat.supportsStrictMode,
 			supportsOpenAIGrammarTools: compat.supportsOpenAIGrammarTools,
 		},
 		configurationUpdateEffort,
 	});
+	type ResponseInclude = NonNullable<ResponseCreateParamsStreaming["include"]>[number];
 
 	const cacheRetention = resolveCacheRetention(options?.cacheRetention, options?.env);
 	const sendPromptCacheKey = cacheRetention !== "none" && compat.promptCacheKeyMode !== "disabled";
@@ -366,6 +368,7 @@ function buildParams(
 		prompt_cache_options: omitUnsupportedFields ? undefined : getPromptCacheOptions(compat, cacheRetention),
 		store: false,
 	};
+	const include = new Set<ResponseInclude>();
 
 	if (options?.maxTokens && compat.supportsMaxOutputTokens && !omitUnsupportedFields) {
 		params.max_output_tokens = Math.max(options.maxTokens, OPENAI_RESPONSES_MIN_OUTPUT_TOKENS);
@@ -380,6 +383,13 @@ function buildParams(
 	}
 
 	if (requestTools.length > 0) params.tools = requestTools;
+	if (options?.nativeTools?.webSearch) {
+		include.add("web_search_call.action.sources");
+		// xAI's Responses API rejects "web_search_call.results" in `include`; only OpenAI supports it.
+		if (model.provider !== "xai") {
+			include.add("web_search_call.results");
+		}
+	}
 
 	if (options?.toolChoice !== undefined) {
 		params.tool_choice = options.toolChoice;
@@ -396,13 +406,17 @@ function buildParams(
 				effort: effort as NonNullable<typeof params.reasoning>["effort"],
 				summary: options?.reasoningSummary || "auto",
 			};
-			params.include = ["reasoning.encrypted_content"];
+			include.add("reasoning.encrypted_content");
 		} else if (model.provider !== "github-copilot" && model.thinkingLevelMap?.off !== null) {
 			params.reasoning = {
 				effort: (model.thinkingLevelMap?.off ?? "none") as NonNullable<typeof params.reasoning>["effort"],
 			};
 		}
 		if (model.provider === "xai") params.include = ["reasoning.encrypted_content"];
+	}
+
+	if (include.size > 0) {
+		params.include = [...include];
 	}
 
 	// Last so model and request sampling parameters override named request fields.

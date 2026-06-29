@@ -589,11 +589,17 @@ function buildRequestBody(
 			supportsMidConvoSystemMessages: model.compat?.supportsMidConvoSystemMessages ?? false,
 			supportsAdditionalTools,
 			supportsToolSearch,
+			nativeWebSearch: options?.nativeTools?.webSearch,
 			toolOptions: { strict: null, supportsStrictMode, supportsOpenAIGrammarTools },
 			configurationUpdateEffort,
 			effortBaseline: "initial",
 		},
 	);
+	const include = new Set<string>(["reasoning.encrypted_content"]);
+	if (options?.nativeTools?.webSearch) {
+		include.add("web_search_call.action.sources");
+		include.add("web_search_call.results");
+	}
 
 	const body: RequestBody = {
 		model: model.id,
@@ -601,7 +607,7 @@ function buildRequestBody(
 		stream: true,
 		input,
 		text: { verbosity: options?.textVerbosity || "low" },
-		include: ["reasoning.encrypted_content"],
+		include: [...include],
 		prompt_cache_key: cacheSessionId,
 		tool_choice: options?.toolChoice ?? "auto",
 		parallel_tool_calls: true,
