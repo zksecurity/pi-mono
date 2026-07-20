@@ -6,6 +6,7 @@ import {
 	loadRadiusGatewayConfig,
 } from "../../src/providers/radius-config.ts";
 import type { ClassifierModel, ImageModel, Model } from "../../src/types.ts";
+import { fetchDeepInfraModels } from "./deepinfra.ts";
 import {
 	MODELS_DEV_DECISIONS_URL,
 	MODELS_DEV_URL,
@@ -32,6 +33,7 @@ export interface CatalogSources {
 	/** Live NVIDIA NIM ids, keyed by both the raw and the normalized id. */
 	nvidiaModelIds: Map<string, string>;
 	radius: RadiusCatalog;
+	deepinfra: Model<"openai-completions">[];
 }
 
 async function fetchJson<T>(url: string, label: string): Promise<T> {
@@ -106,6 +108,7 @@ export async function loadCatalogSources(strict: boolean): Promise<CatalogSource
 		images: [],
 		classifiers: [],
 	});
+	const deepinfra = await load("DeepInfra models", fetchDeepInfraModels, []);
 
-	return { modelsDev, modelsDevDecisions, openRouter, aiGateway, nvidiaModelIds, radius };
+	return { modelsDev, modelsDevDecisions, openRouter, aiGateway, nvidiaModelIds, radius, deepinfra };
 }

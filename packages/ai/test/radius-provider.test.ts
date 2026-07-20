@@ -324,6 +324,7 @@ describe("Radius catalog generation", () => {
 			openRouter: { chat: [], images: [], classifiers: [] },
 			aiGateway: { chat: [], classifiers: [] },
 			nvidiaModelIds: new Map<string, string>(),
+			deepinfra: [],
 			radius,
 		};
 	}
