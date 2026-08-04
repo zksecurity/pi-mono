@@ -40,6 +40,7 @@ import {
 	formatGooglePromptBlockError,
 	getDisabledGoogleThinkingConfig,
 	getGoogleBudget,
+	getGoogleRefusal,
 	isThinkingPart,
 	mapStopReason,
 	resolveGoogleFunctionCallingMode,
@@ -287,9 +288,16 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				if (candidate?.finishReason) {
 					output.rawStopReason = candidate.finishReason;
 					output.stopReason = mapStopReason(candidate.finishReason);
+					output.refusal ??= getGoogleRefusal(candidate.finishReason, "stop_reason");
 					if (output.content.some((b) => b.type === "toolCall") && output.stopReason === "stop") {
 						output.stopReason = "toolUse";
 					}
+				}
+
+				if (chunk.promptFeedback?.blockReason) {
+					output.rawStopReason = chunk.promptFeedback.blockReason;
+					output.stopReason = "error";
+					output.refusal ??= getGoogleRefusal(chunk.promptFeedback.blockReason, "content_filter");
 				}
 
 				if (chunk.usageMetadata) {
@@ -340,8 +348,8 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				throw new Error("Request was aborted");
 			}
 
+			if (promptBlockError) throw new Error(promptBlockError);
 			if (output.stopReason === "pending") {
-				if (promptBlockError) throw new Error(promptBlockError);
 				const chunkLabel = receivedChunkCount === 1 ? "chunk" : "chunks";
 				throw new Error(
 					`Google Vertex stream ended without a finish reason after receiving ${receivedChunkCount} ${chunkLabel}`,
