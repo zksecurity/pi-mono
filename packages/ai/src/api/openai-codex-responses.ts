@@ -887,7 +887,7 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 				reader.cancel("SSE read timeout").catch(() => {});
 			}, timeoutMs);
 
-			let result: ReadableStreamReadResult<Uint8Array>;
+			let result: Awaited<ReturnType<typeof reader.read>>;
 			try {
 				result = await reader.read();
 			} catch {
