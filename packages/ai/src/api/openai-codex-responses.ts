@@ -887,10 +887,9 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 				reader.cancel("SSE read timeout").catch(() => {});
 			}, timeoutMs);
 
-			let done: boolean;
-			let value: Uint8Array | undefined;
+			let result: ReadableStreamReadResult<Uint8Array>;
 			try {
-				({ done, value } = await reader.read());
+				result = await reader.read();
 			} catch {
 				clearTimeout(timeoutId);
 				timeoutId = undefined;
@@ -904,6 +903,7 @@ async function* parseSSE(response: Response, signal?: AbortSignal): AsyncGenerat
 			if (signal?.aborted) {
 				throw new Error("Request was aborted");
 			}
+			const { done, value } = result;
 			const events = done ? sse.end() : sse.push(value);
 
 			for (const event of events) {
