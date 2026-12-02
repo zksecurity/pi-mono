@@ -215,7 +215,10 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	model: Model<TApi>,
 	context: TranscriptContext,
 	allowedToolCallProviders: ReadonlySet<string>,
-	options?: ConvertResponsesMessagesOptions & { effortBaseline?: "initial"; nativeWebSearch?: boolean | NativeWebSearchOptions },
+	options?: ConvertResponsesMessagesOptions & {
+		effortBaseline?: "initial";
+		nativeWebSearch?: boolean | NativeWebSearchOptions;
+	},
 ) {
 	const { input, requestTools, requestEffortBaseline } = renderResponsesTranscript(
 		model,
