@@ -3,7 +3,7 @@ import { addMissing, defineProvider, mergeCompat, modelsDevModels } from "../def
 
 const BASE_URL = "https://api.inference.boundless.network/v1";
 
-// Boundless serves these models, but models.dev does not list them yet. Prices from
+// Kimi and DeepSeek prices from
 // https://api.inference.boundless.network/v1/model/info (2026-11-06). Limits, input, and effort
 // levels follow the models.dev Boundless entries of the earlier releases (kimi-k3, deepseek-v4.1-flash).
 const UNLISTED_MODELS: Model<"openai-completions">[] = [
@@ -41,6 +41,28 @@ const UNLISTED_MODELS: Model<"openai-completions">[] = [
 		cost: { input: 0.24, output: 0.96, cacheRead: 0.0048, cacheWrite: 0 },
 		contextWindow: 1048576,
 		maxTokens: 384000,
+	},
+	// https://boundless.network/models/amazon/ergo
+	{
+		id: "amazon/ergo",
+		name: "Amazon Ergo",
+		api: "openai-completions",
+		provider: "boundless",
+		baseUrl: BASE_URL,
+		reasoning: true,
+		thinkingLevelMap: {
+			off: "none",
+			minimal: null,
+			low: "low",
+			medium: "medium",
+			high: "high",
+			xhigh: null,
+			max: null,
+		},
+		input: ["text"],
+		cost: { input: 1, output: 3, cacheRead: 0.03, cacheWrite: 0 },
+		contextWindow: 1048576,
+		maxTokens: 1048576,
 	},
 ];
 

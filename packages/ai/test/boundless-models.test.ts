@@ -80,6 +80,13 @@ describe("Boundless models", () => {
 		},
 	);
 
+	it("sends Ergo requests with the Boundless model ID and reasoning effort", async () => {
+		const model = getModel("boundless", "amazon/ergo");
+		const payload = await capturePayload(model, userOnly, { reasoning: "medium", maxTokens: 1024 });
+		expect(payload).toMatchObject({ model: "amazon/ergo", reasoning_effort: "medium", max_tokens: 1024 });
+		expect(model.cost).toEqual({ input: 1, output: 3, cacheRead: 0.03, cacheWrite: 0 });
+	});
+
 	it("replays Kimi K3.1 Pro reasoning on assistant turns", async () => {
 		const assistant: AssistantMessage = {
 			role: "assistant",
