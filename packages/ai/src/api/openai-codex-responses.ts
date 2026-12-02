@@ -35,7 +35,12 @@ import { getDeclaredTools, normalizeContext, resolveTranscript } from "../utils/
 import { uuidv7 } from "../utils/uuid.ts";
 import { createGrammarToolInputProperties } from "./constrained-sampling.ts";
 import { clampOpenAIPromptCacheKey } from "./openai-prompt-cache.ts";
-import { convertResponsesMessages, getOpenAIErrorRefusal, prepareResponsesPrompt, processResponsesStream } from "./openai-responses-shared.ts";
+import {
+	convertResponsesMessages,
+	getOpenAIErrorRefusal,
+	prepareResponsesPrompt,
+	processResponsesStream,
+} from "./openai-responses-shared.ts";
 import { buildBaseOptions } from "./simple-options.ts";
 
 // ============================================================================
