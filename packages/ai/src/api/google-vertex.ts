@@ -348,8 +348,8 @@ export const stream: StreamFunction<"google-vertex", GoogleVertexOptions> = (
 				throw new Error("Request was aborted");
 			}
 
+			if (promptBlockError) throw new Error(promptBlockError);
 			if (output.stopReason === "pending") {
-				if (promptBlockError) throw new Error(promptBlockError);
 				const chunkLabel = receivedChunkCount === 1 ? "chunk" : "chunks";
 				throw new Error(
 					`Google Vertex stream ended without a finish reason after receiving ${receivedChunkCount} ${chunkLabel}`,
