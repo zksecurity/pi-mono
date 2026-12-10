@@ -4,6 +4,7 @@ import type {
 	Response,
 	ResponseConfigurationUpdateItemParam,
 	ResponseCreateParamsStreaming,
+	ResponseFunctionWebSearch,
 	ResponseInput,
 	ResponseInputContent,
 	ResponseInputImage,
@@ -22,6 +23,7 @@ import type {
 	ImageContent,
 	Model,
 	NativeWebSearchOptions,
+	ServerToolUse,
 	StopReason,
 	StreamOptions,
 	SystemMessage,
@@ -54,6 +56,10 @@ import { transformMessages } from "./transform-messages.ts";
 // =============================================================================
 // Utilities
 // =============================================================================
+
+function isRecord(value: unknown): value is Record<string, any> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
 
 function encodeTextSignatureV1(id: string, phase?: TextSignatureV1["phase"]): string {
 	const payload: TextSignatureV1 = { v: 1, id };
@@ -145,6 +151,8 @@ export interface ConvertResponsesMessagesOptions {
 	configurationUpdateEffort?: string;
 	/** Whether to replay prior reasoning items inline. Default: true. */
 	replayReasoning?: boolean;
+	/** Native web search configuration; enables stateless replay of same-model `web_search_call` items. */
+	nativeWebSearch?: boolean | NativeWebSearchOptions;
 }
 
 export interface ConvertResponsesToolsOptions {
@@ -217,7 +225,6 @@ export function prepareResponsesPrompt<TApi extends Api>(
 	allowedToolCallProviders: ReadonlySet<string>,
 	options?: ConvertResponsesMessagesOptions & {
 		effortBaseline?: "initial";
-		nativeWebSearch?: boolean | NativeWebSearchOptions;
 	},
 ) {
 	const { input, requestTools, requestEffortBaseline } = renderResponsesTranscript(
@@ -460,6 +467,39 @@ function renderResponsesTranscript<TApi extends Api>(
 							arguments: JSON.stringify(toolCall.arguments),
 						});
 					}
+				} else if (block.type === "serverToolUse") {
+					// Replay OpenAI Responses `web_search_call` items when native web search is
+					// enabled on the same model and reasoning replay is active. Replaying them
+					// preserves the model's search history and keeps GPT-6+ reasoning prefixes
+					// intact without leaking provider-only fields like `results` to strict
+					// Responses endpoints.
+					if (
+						!options?.nativeWebSearch ||
+						!isSameModel ||
+						!replayReasoning ||
+						block.toolType !== "web_search_call"
+					) {
+						continue;
+					}
+					const raw = block.response;
+					if (!raw || raw.type !== "web_search_call") {
+						continue;
+					}
+					const status = raw.status;
+					if (status !== "completed" && status !== "failed" && status !== "incomplete") {
+						continue;
+					}
+					const rawId = typeof raw.id === "string" && raw.id ? raw.id : block.id;
+					const action = isRecord(raw.action) ? raw.action : isRecord(block.args) ? block.args : undefined;
+					if (!rawId || !action) {
+						continue;
+					}
+					output.push({
+						type: "web_search_call",
+						id: rawId,
+						status,
+						action: action as ResponseFunctionWebSearch["action"],
+					} satisfies ResponseFunctionWebSearch);
 				}
 			}
 			if (output.length === 0) continue;
@@ -620,7 +660,8 @@ type ToolCallInput =
 type ResponsesOutputSlot =
 	| { type: "thinking"; block: ThinkingContent; contentIndex: number }
 	| { type: "text"; block: TextContent; contentIndex: number }
-	| { type: "toolCall"; block: ToolCall; contentIndex: number; input: ToolCallInput };
+	| { type: "toolCall"; block: ToolCall; contentIndex: number; input: ToolCallInput }
+	| { type: "serverToolUse"; block: ServerToolUse; contentIndex: number };
 
 type ToolCallOutputSlot = Extract<ResponsesOutputSlot, { type: "toolCall" }>;
 
@@ -714,6 +755,7 @@ export async function processResponsesStream<TApi extends Api>(
 	// Tool calls whose output_item.done has not arrived yet.
 	const unfinishedToolCalls = new Set<ToolCall>();
 	const reasoningBlocksById = new Map<string, ThinkingContent>();
+	const webSearchBlocksById = new Map<string, ServerToolUse>();
 	// The Codex backend streams web_search_call output items but sends `output: []`
 	// on the terminal response event, so counting searches from the terminal output
 	// alone reads zero there. Track the streamed items (done overwrites added, since
@@ -805,6 +847,25 @@ export async function processResponsesStream<TApi extends Api>(
 			stream.push({ type: "toolcall_start", contentIndex: slot.contentIndex, partial: output });
 			return slot;
 		}
+		if (item.type === "web_search_call") {
+			const action = isRecord(item.action) ? item.action : undefined;
+			const block: ServerToolUse = {
+				type: "serverToolUse",
+				...(typeof item.id === "string" && item.id ? { id: item.id } : {}),
+				toolType: "web_search_call",
+				...(action ? { args: action } : {}),
+			};
+			output.content.push(block);
+			const slot = {
+				type: "serverToolUse",
+				block,
+				contentIndex: output.content.length - 1,
+			} satisfies ResponsesOutputSlot;
+			outputSlots.set(outputIndex, slot);
+			if (block.id) webSearchBlocksById.set(block.id, block);
+			stream.push({ type: "servertooluse", contentIndex: slot.contentIndex, block, partial: output });
+			return slot;
+		}
 		return undefined;
 	};
 	const getOrCreateSlot = (outputIndex: number, item: ResponseOutputItem): ResponsesOutputSlot | undefined => {
@@ -828,11 +889,24 @@ export async function processResponsesStream<TApi extends Api>(
 			});
 		}
 	};
+	const backfillWebSearchCalls = (responseOutput: ResponseOutputItem[]): void => {
+		for (const item of responseOutput) {
+			if (item.type !== "web_search_call" || !item.id) continue;
+			const block = webSearchBlocksById.get(item.id);
+			if (!block) continue;
+			const action = isRecord(item.action) ? item.action : undefined;
+			if (action && !block.args) block.args = action;
+			if (!block.response || (!isRecord(block.response.action) && action)) {
+				block.response = item as unknown as Record<string, any>;
+			}
+		}
+	};
 	const finalizeResponse = (
 		response: Extract<ResponseStreamEvent, { type: "response.completed" | "response.incomplete" }>["response"],
 	): void => {
 		sawTerminalResponseEvent = true;
 		backfillReasoningSignatures(response.output ?? []);
+		backfillWebSearchCalls(response.output ?? []);
 		appendReasoningRemovals(output, response.input_transformations);
 		if (response?.id) {
 			output.responseId = response.id;
@@ -1026,6 +1100,22 @@ export async function processResponsesStream<TApi extends Api>(
 					type: "toolcall_end",
 					contentIndex: slot.contentIndex,
 					toolCall: slot.block,
+					partial: output,
+				});
+				outputSlots.delete(event.output_index);
+			} else if (item.type === "web_search_call" && slot?.type === "serverToolUse") {
+				if (typeof item.id === "string" && item.id) {
+					slot.block.id = item.id;
+					webSearchBlocksById.set(item.id, slot.block);
+				}
+				slot.block.toolType = "web_search_call";
+				const action = isRecord(item.action) ? item.action : undefined;
+				if (action) slot.block.args = action;
+				slot.block.response = item as unknown as Record<string, any>;
+				stream.push({
+					type: "servertooluse",
+					contentIndex: slot.contentIndex,
+					block: slot.block,
 					partial: output,
 				});
 				outputSlots.delete(event.output_index);

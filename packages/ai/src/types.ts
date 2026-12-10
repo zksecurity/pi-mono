@@ -570,7 +570,7 @@ export interface ServerToolUse {
 	type: "serverToolUse";
 	/** Unique id linking the server-side call to its response. */
 	id?: string;
-	/** Provider tool identifier, e.g. "GOOGLE_SEARCH_WEB" (Gemini) or "web_search" (Anthropic). */
+	/** Provider tool identifier, e.g. "GOOGLE_SEARCH_WEB" (Gemini), "web_search" (Anthropic), or "web_search_call" (OpenAI Responses). */
 	toolType?: string;
 	/** Arguments from the server-side call (e.g. search queries). */
 	args?: Record<string, any>;
