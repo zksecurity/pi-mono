@@ -1036,6 +1036,7 @@ function convertMessages(
 	env?: ProviderEnv,
 ): Message[] {
 	const result: Message[] = [];
+	const nonCacheableIndices = new Set<number>();
 	const transformedMessages = transformMessages(
 		withoutInitialSystemMessage(context.messages),
 		model,
@@ -1068,6 +1069,9 @@ function convertMessages(
 					if (content.length === 0) content.push({ text: EMPTY_TEXT_PLACEHOLDER });
 				}
 				result.push({ role: ConversationRole.USER, content });
+				if (m.cacheControl === false) {
+					nonCacheableIndices.add(result.length - 1);
+				}
 				break;
 			}
 			case "assistant": {
@@ -1185,16 +1189,32 @@ function convertMessages(
 		}
 	}
 
-	// Add cache point to the last user message for supported Claude models when caching is enabled
+	// Add cache point to the last cacheable user message for supported Claude models when caching is enabled
 	if (cacheRetention !== "none" && supportsPromptCaching(model, env) && result.length > 0) {
-		const lastMessage = result[result.length - 1];
-		if (lastMessage.role === ConversationRole.USER && lastMessage.content) {
-			(lastMessage.content as ContentBlock[]).push({
-				cachePoint: {
-					type: CachePointType.DEFAULT,
-					...(cacheRetention === "long" ? { ttl: CacheTTL.ONE_HOUR } : {}),
-				},
-			});
+		const cachePoint: ContentBlock = {
+			cachePoint: {
+				type: CachePointType.DEFAULT,
+				...(cacheRetention === "long" ? { ttl: CacheTTL.ONE_HOUR } : {}),
+			},
+		};
+		let end = result.length - 1;
+		if (nonCacheableIndices.has(end)) {
+			while (end >= 0 && nonCacheableIndices.has(end)) {
+				end--;
+			}
+			for (let idx = end; idx >= 0; idx--) {
+				if (nonCacheableIndices.has(idx)) continue;
+				const candidate = result[idx];
+				if (candidate.role === ConversationRole.USER && candidate.content) {
+					(candidate.content as ContentBlock[]).push(cachePoint);
+					break;
+				}
+			}
+		} else {
+			const lastMessage = result[end];
+			if (lastMessage.role === ConversationRole.USER && lastMessage.content) {
+				(lastMessage.content as ContentBlock[]).push(cachePoint);
+			}
 		}
 	}
 

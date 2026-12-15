@@ -721,6 +721,12 @@ export interface UserMessage {
 	role: "user";
 	content: string | (TextContent | ImageContent)[];
 	timestamp: number; // Unix timestamp in milliseconds
+	/**
+	 * When `false`, prompt-caching adapters place the conversation cache breakpoint
+	 * before this message instead of on it. Use for per-request ephemeral trailing
+	 * messages that will not remain in stored history on the next turn.
+	 */
+	cacheControl?: false;
 }
 
 export interface AssistantMessage {

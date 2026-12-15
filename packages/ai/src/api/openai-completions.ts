@@ -747,7 +747,7 @@ function buildParams(
 			? "additions"
 			: "none",
 	);
-	const messages = convertMessages(model, context, compat, {
+	const { messages, nonCacheableIndices } = convertMessagesInternal(model, context, compat, {
 		grammarToolInputProperties,
 	});
 	const cacheControl = getCompatCacheControl(compat, cacheRetention);
@@ -800,7 +800,7 @@ function buildParams(
 	}
 
 	if (cacheControl) {
-		applyAnthropicCacheControl(messages, params.tools, cacheControl);
+		applyAnthropicCacheControl(messages, params.tools, cacheControl, nonCacheableIndices);
 	}
 
 	if (options?.toolChoice) {
@@ -1022,10 +1022,11 @@ function applyAnthropicCacheControl(
 	messages: ChatCompletionMessageParam[],
 	tools: OpenAI.Chat.Completions.ChatCompletionTool[] | undefined,
 	cacheControl: OpenAICompatCacheControl,
+	nonCacheableIndices?: ReadonlySet<number>,
 ): void {
 	addCacheControlToSystemPrompt(messages, cacheControl);
 	addCacheControlToLastTool(tools, cacheControl);
-	addCacheControlToLastConversationMessage(messages, cacheControl);
+	addCacheControlToLastConversationMessage(messages, cacheControl, nonCacheableIndices);
 }
 
 function addCacheControlToSystemPrompt(
@@ -1043,8 +1044,16 @@ function addCacheControlToSystemPrompt(
 function addCacheControlToLastConversationMessage(
 	messages: ChatCompletionMessageParam[],
 	cacheControl: OpenAICompatCacheControl,
+	nonCacheableIndices?: ReadonlySet<number>,
 ): void {
-	for (let i = messages.length - 1; i >= 0; i--) {
+	let end = messages.length - 1;
+	if (nonCacheableIndices && nonCacheableIndices.size > 0) {
+		while (end >= 0 && nonCacheableIndices.has(end)) {
+			end--;
+		}
+	}
+	for (let i = end; i >= 0; i--) {
+		if (nonCacheableIndices?.has(i)) continue;
 		const message = messages[i];
 		if (message.role === "user" || message.role === "assistant" || message.role === "tool") {
 			if (addCacheControlToMessage(message, cacheControl)) {
@@ -1128,8 +1137,18 @@ export function convertMessages(
 	compat: ResolvedOpenAICompletionsCompat,
 	options?: ConvertCompletionsMessagesOptions,
 ): ChatCompletionMessageParam[] {
+	return convertMessagesInternal(model, context, compat, options).messages;
+}
+
+function convertMessagesInternal(
+	model: Model<"openai-completions">,
+	context: TranscriptContext,
+	compat: ResolvedOpenAICompletionsCompat,
+	options?: ConvertCompletionsMessagesOptions,
+): { messages: ChatCompletionMessageParam[]; nonCacheableIndices: Set<number> } {
 	const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
 	const params: ChatCompletionMessageParam[] = [];
+	const nonCacheableIndices = new Set<number>();
 
 	const normalizeToolCallId = (id: string): string => {
 		// Handle pipe-separated IDs from OpenAI Responses API
@@ -1178,6 +1197,9 @@ export function convertMessages(
 				role: "assistant",
 				content: "I have processed the tool results.",
 			});
+			if (msg.cacheControl === false) {
+				nonCacheableIndices.add(params.length - 1);
+			}
 		}
 
 		if (msg.role === "system") {
@@ -1200,6 +1222,9 @@ export function convertMessages(
 					role: "user",
 					content: sanitizeSurrogates(msg.content),
 				});
+				if (msg.cacheControl === false) {
+					nonCacheableIndices.add(params.length - 1);
+				}
 			} else {
 				const content: ChatCompletionContentPart[] = msg.content
 					.filter((item) => item.type !== "text" || item.text.length > 0)
@@ -1223,6 +1248,9 @@ export function convertMessages(
 					role: "user",
 					content,
 				});
+				if (msg.cacheControl === false) {
+					nonCacheableIndices.add(params.length - 1);
+				}
 			}
 		} else if (msg.role === "assistant") {
 			// Some providers don't accept null content, use empty string instead
@@ -1406,7 +1434,7 @@ export function convertMessages(
 		lastRole = msg.role;
 	}
 
-	return params;
+	return { messages: params, nonCacheableIndices };
 }
 
 /**

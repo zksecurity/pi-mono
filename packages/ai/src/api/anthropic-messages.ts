@@ -1622,6 +1622,7 @@ function convertMessages(
 ): ConvertedAnthropicMessages {
 	const params: MessageParam[] = [];
 	const assistantLevels = new Map<number, AnthropicEffort>();
+	const nonCacheableIndices = new Set<number>();
 	// Later system messages are held back and emitted directly before the next assistant
 	// message that is sent (or at the end of the transcript). Assistant messages that convert to
 	// no blocks are dropped, so holding past them keeps an update from landing before a user
@@ -1667,6 +1668,9 @@ function convertMessages(
 						role: "user",
 						content: sanitizeSurrogates(msg.content),
 					});
+					if (msg.cacheControl === false) {
+						nonCacheableIndices.add(params.length - 1);
+					}
 				}
 			} else {
 				const blocks: ContentBlockParam[] = msg.content.map((item) => {
@@ -1690,6 +1694,9 @@ function convertMessages(
 					role: "user",
 					content: filteredBlocks,
 				});
+				if (msg.cacheControl === false) {
+					nonCacheableIndices.add(params.length - 1);
+				}
 			}
 		} else if (msg.role === "assistant") {
 			const blocks: ContentBlockParam[] = [];
@@ -1811,37 +1818,82 @@ function convertMessages(
 		}
 	}
 
+	const trailingSystemStart = params.length;
 	flushPendingSystemMessages();
 
-	// Add cache_control to the last user or system message to cache conversation history
+	// Add cache_control to the last cacheable conversation message. When trailing
+	// user messages opt out (`cacheControl: false`), skip them (and any trailing
+	// pending system updates flushed after them) so the breakpoint lands strictly
+	// before ephemeral tail messages.
 	if (cacheControl && params.length > 0) {
-		const lastMessage = params[params.length - 1];
-		if (lastMessage.role === "user" || lastMessage.role === "system") {
-			if (Array.isArray(lastMessage.content)) {
-				const lastBlock = lastMessage.content[lastMessage.content.length - 1];
-				if (
-					lastBlock &&
-					(lastBlock.type === "text" ||
-						lastBlock.type === "image" ||
-						lastBlock.type === "tool_result" ||
-						lastBlock.type === "tool_addition" ||
-						lastBlock.type === "tool_removal")
-				) {
-					(lastBlock as any).cache_control = cacheControl;
-				}
-			} else if (typeof lastMessage.content === "string") {
-				lastMessage.content = [
-					{
-						type: "text",
-						text: lastMessage.content,
-						cache_control: cacheControl,
-					},
-				] as any;
+		const lastBeforeTrailingSystem = trailingSystemStart - 1;
+		if (lastBeforeTrailingSystem >= 0 && nonCacheableIndices.has(lastBeforeTrailingSystem)) {
+			let end = lastBeforeTrailingSystem;
+			while (end >= 0 && nonCacheableIndices.has(end)) {
+				end--;
 			}
+			for (let idx = end; idx >= 0; idx--) {
+				if (nonCacheableIndices.has(idx)) continue;
+				if (addAnthropicCacheControl(params[idx], cacheControl, true)) {
+					break;
+				}
+			}
+		} else {
+			addAnthropicCacheControl(params[params.length - 1], cacheControl, false);
 		}
 	}
 
 	return { messages: params, assistantLevels };
+}
+
+function addAnthropicCacheControl(
+	message: MessageParam,
+	cacheControl: CacheControlEphemeral,
+	allowAssistant: boolean,
+): boolean {
+	if (message.role === "user" || message.role === "system") {
+		if (Array.isArray(message.content)) {
+			for (let i = message.content.length - 1; i >= 0; i--) {
+				const block = message.content[i];
+				if (
+					block &&
+					(block.type === "text" ||
+						block.type === "image" ||
+						block.type === "tool_result" ||
+						block.type === "tool_addition" ||
+						block.type === "tool_removal")
+				) {
+					(block as any).cache_control = cacheControl;
+					return true;
+				}
+			}
+		} else if (typeof message.content === "string" && message.content.length > 0) {
+			message.content = [
+				{
+					type: "text",
+					text: message.content,
+					cache_control: cacheControl,
+				},
+			] as any;
+			return true;
+		}
+		return false;
+	}
+
+	if (allowAssistant && message.role === "assistant" && Array.isArray(message.content)) {
+		// Restrict assistant breakpoints to freshly-allocated text/tool_use blocks;
+		// thinking/redacted_thinking reject cache_control and replayed server_tool_use
+		// results may be frozen references.
+		for (let i = message.content.length - 1; i >= 0; i--) {
+			const block = message.content[i];
+			if (block && (block.type === "text" || block.type === "tool_use")) {
+				(block as any).cache_control = cacheControl;
+				return true;
+			}
+		}
+	}
+
+	return false;
 }
 
 function isAnthropicEffort(value: unknown): value is AnthropicEffort {
