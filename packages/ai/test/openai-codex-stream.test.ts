@@ -1703,6 +1703,226 @@ describe("openai-codex streaming", () => {
 		});
 	});
 
+	it("uses cached WebSocket continuation (previous_response_id) when transport is omitted", async () => {
+		const token = mockToken("account-default-transport");
+		const sentBodies: Array<Record<string, unknown>> = [];
+		let turn = 0;
+
+		const fetchMock = vi.fn(async () => new Response("unexpected fetch", { status: 500 }));
+		vi.stubGlobal("fetch", fetchMock);
+
+		class MockWebSocket {
+			private listeners = new Map<string, Set<(event: unknown) => void>>();
+
+			constructor() {
+				queueMicrotask(() => this.dispatch("open", {}));
+			}
+
+			addEventListener(type: string, listener: (event: unknown) => void): void {
+				let listeners = this.listeners.get(type);
+				if (!listeners) {
+					listeners = new Set();
+					this.listeners.set(type, listeners);
+				}
+				listeners.add(listener);
+			}
+
+			removeEventListener(type: string, listener: (event: unknown) => void): void {
+				this.listeners.get(type)?.delete(listener);
+			}
+
+			send(data: string): void {
+				sentBodies.push(JSON.parse(data));
+				turn++;
+				const events =
+					turn === 1
+						? [
+								{
+									type: "response.output_item.added",
+									output_index: 0,
+									item: { type: "web_search_call", id: "ws_1", status: "in_progress" },
+								},
+								{
+									type: "response.output_item.done",
+									output_index: 0,
+									item: {
+										type: "web_search_call",
+										id: "ws_1",
+										status: "completed",
+										action: { type: "search", query: "RFC 9449" },
+										results: [{ type: "text_result", snippet: "RFC 9449 DPoP" }],
+									},
+								},
+								{
+									type: "response.output_item.added",
+									output_index: 1,
+									item: {
+										type: "function_call",
+										id: "fc_1",
+										call_id: "call_1",
+										name: "check",
+										arguments: "",
+									},
+								},
+								{
+									type: "response.output_item.done",
+									output_index: 1,
+									item: {
+										type: "function_call",
+										id: "fc_1",
+										call_id: "call_1",
+										name: "check",
+										status: "completed",
+										arguments: "{}",
+									},
+								},
+								{
+									type: "response.done",
+									response: {
+										id: "resp_turn_1",
+										status: "completed",
+										usage: {
+											input_tokens: 10,
+											output_tokens: 5,
+											total_tokens: 15,
+											input_tokens_details: { cached_tokens: 0 },
+										},
+									},
+								},
+							]
+						: [
+								{
+									type: "response.output_item.added",
+									output_index: 0,
+									item: {
+										type: "message",
+										id: "msg_2",
+										role: "assistant",
+										status: "in_progress",
+										content: [],
+									},
+								},
+								{
+									type: "response.content_part.added",
+									output_index: 0,
+									part: { type: "output_text", text: "" },
+								},
+								{ type: "response.output_text.delta", output_index: 0, delta: "Done" },
+								{
+									type: "response.output_item.done",
+									output_index: 0,
+									item: {
+										type: "message",
+										id: "msg_2",
+										role: "assistant",
+										status: "completed",
+										content: [{ type: "output_text", text: "Done" }],
+									},
+								},
+								{
+									type: "response.done",
+									response: {
+										id: "resp_turn_2",
+										status: "completed",
+										usage: {
+											input_tokens: 12,
+											output_tokens: 3,
+											total_tokens: 15,
+											input_tokens_details: { cached_tokens: 10 },
+										},
+									},
+								},
+							];
+				queueMicrotask(() => {
+					for (const event of events) {
+						this.dispatch("message", { data: JSON.stringify(event) });
+					}
+				});
+			}
+
+			close(): void {}
+
+			private dispatch(type: string, event: unknown): void {
+				for (const listener of this.listeners.get(type) ?? []) {
+					listener(event);
+				}
+			}
+		}
+
+		vi.stubGlobal("WebSocket", MockWebSocket);
+
+		const model: Model<"openai-codex-responses"> = {
+			id: "gpt-5.1-codex",
+			name: "GPT-5.1 Codex",
+			api: "openai-codex-responses",
+			provider: "openai-codex",
+			baseUrl: "https://chatgpt.com/backend-api",
+			reasoning: true,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 400000,
+			maxTokens: 128000,
+		};
+		const user1 = { role: "user" as const, content: "Search RFC 9449", timestamp: 1 };
+		const ctx1 = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [user1],
+			tools: [{ name: "check", description: "check", parameters: { type: "object", properties: {} } as never }],
+		});
+
+		const msg1 = await streamSimpleOpenAICodexResponses(model, ctx1, {
+			apiKey: token,
+			sessionId: "session-default-transport",
+			nativeTools: { webSearch: {} },
+		}).result();
+
+		const toolCall = msg1.content.find((block) => block.type === "toolCall");
+		expect(toolCall).toBeDefined();
+
+		const ctx2 = normalizeContext({
+			systemPrompt: "You are a helpful assistant.",
+			messages: [
+				user1,
+				msg1,
+				{
+					role: "toolResult",
+					toolCallId: toolCall!.id,
+					toolName: toolCall!.name,
+					content: [{ type: "text", text: "ok" }],
+					isError: false,
+					timestamp: 2,
+				},
+			],
+			tools: [{ name: "check", description: "check", parameters: { type: "object", properties: {} } as never }],
+		});
+
+		await streamSimpleOpenAICodexResponses(model, ctx2, {
+			apiKey: token,
+			sessionId: "session-default-transport",
+			nativeTools: { webSearch: {} },
+		}).result();
+
+		expect(sentBodies).toHaveLength(2);
+		expect(sentBodies[0]?.previous_response_id).toBeUndefined();
+		expect(sentBodies[1]?.previous_response_id).toBe("resp_turn_1");
+		expect(sentBodies[1]?.input).toEqual([
+			{
+				type: "function_call_output",
+				call_id: "call_1",
+				output: "ok",
+			},
+		]);
+		expect(getOpenAICodexWebSocketDebugStats("session-default-transport")).toMatchObject({
+			requests: 2,
+			connectionsCreated: 1,
+			connectionsReused: 1,
+			cachedContextRequests: 2,
+			fullContextRequests: 1,
+			deltaRequests: 1,
+			lastPreviousResponseId: "resp_turn_1",
+		});
+	});
+
 	it("scopes cached websockets to the authenticated account", async () => {
 		// Regression for #7284: rotating accounts must not reuse a socket authenticated by another account.
 		const connectedHeaders: Record<string, string>[] = [];
